@@ -116,3 +116,36 @@ In short:
 
 This is a plain-language summary, not a substitute for the license text.
 The [LICENSE](LICENSE.md) file is what actually governs.
+
+## Diagnostics build additions
+
+This working tree includes a diagnostics-oriented extension intended to make
+protocol and renderer development easier before integrating a map engine.
+
+- The video path remains fixed at **800x400**, 30 fps, and 2.5 Mbps. The HUD's
+  reported safe-area dimensions are logged but do not reconfigure the encoder.
+- `HudConnectionState` exposes discovery, session, encoder, streaming, stopping,
+  and error states through a `StateFlow`.
+- Renderer and encoder statistics are sampled once per second: measured FPS,
+  encoded bitrate, total frames, missed render deadlines, pushed frames, and
+  `pushFrame` failures.
+- Every event exposed by `MobileCallback.onEvent()` is retained with a local
+  timestamp and the original protocol timestamp/type. Payloads are recorded as
+  readable UTF-8 when possible and hex otherwise. Event names are intentionally
+  not guessed until physical control tests establish the mapping.
+- The default TFT scene is an 800x400 diagnostics overlay. The original animated
+  time/sine-wave scene remains available from the Android UI.
+- The Android diagnostics card shows current counters and recent events.
+- **Share diagnostics log** exports the in-memory session/event log through an
+  Android `FileProvider` share sheet.
+
+The primary additions are in:
+
+```text
+core/hud/HudDiagnostics.kt
+core/hud/HudStreamController.kt
+core/hud/HudEncoder.kt
+core/hud/HudRenderer.kt
+feature/hud/HudScreen.kt
+res/xml/file_paths.xml
+```

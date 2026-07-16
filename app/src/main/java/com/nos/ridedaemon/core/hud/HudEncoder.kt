@@ -7,15 +7,24 @@ import android.util.Log
 import android.view.Surface
 import kotlin.concurrent.Volatile
 
+data class HudEncoderStats(
+    val totalFrames: Long,
+    val fps: Double,
+    val bitrateBps: Long,
+    val lastSampleBytes: Int
+)
+
 class HudEncoder(
     private val width: Int,
     private val height: Int,
     private val fps: Int,
     private val bitrate: Int,
+    private val onStats: (HudEncoderStats) -> Unit = {},
     private val onSampleEncoded: (ByteArray) -> Unit
 ) {
     private val codec: MediaCodec = MediaCodec.createEncoderByType(
-        MediaFormat.MIMETYPE_VIDEO_AVC)
+        MediaFormat.MIMETYPE_VIDEO_AVC
+    )
     val inputSurface: Surface
 
     @Volatile
@@ -46,58 +55,87 @@ class HudEncoder(
         if (running) return
         running = true
         codec.start()
-        drainThread = Thread(::drainLoop, "HudEncoderDrain").apply {
-            start()
-        }
+        drainThread = Thread(::drainLoop, "HudEncoderDrain").apply { start() }
     }
 
     fun stop() {
         running = false
+        drainThread?.interrupt()
         drainThread?.join()
-        codec.stop()
-        codec.release()
+        drainThread = null
+        try {
+            codec.stop()
+        } finally {
+            codec.release()
+            inputSurface.release()
+        }
     }
 
     private fun drainLoop() {
         val bufferInfo = MediaCodec.BufferInfo()
+        var totalFrames = 0L
+        var intervalFrames = 0L
+        var intervalBytes = 0L
+        var lastSampleBytes = 0
+        var statsStartedNs = System.nanoTime()
 
         while (running) {
-            val index = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+            val index = try {
+                codec.dequeueOutputBuffer(bufferInfo, 10_000)
+            } catch (t: Throwable) {
+                if (running) Log.e("HudEncoder", "Encoder drain failed", t)
+                break
+            }
 
             if (!running) break
 
             when {
-                index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    // no output atm - skip
-                    Thread.sleep(1) // optional backoff
-                    continue
-                }
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> continue
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val format = codec.outputFormat
-                    Log.i("HudEncoder", "output format changed: $format")
+                    Log.i("HudEncoder", "output format changed: ${codec.outputFormat}")
                     continue
                 }
-                index <0 -> {
-                    continue
-                }
+                index < 0 -> continue
                 else -> {
-                    if (bufferInfo.size > 0) {
-                        val outputBuffer = codec.getOutputBuffer(index)
-                        if (outputBuffer != null) {
-                            val data = ByteArray(bufferInfo.size)
-                            outputBuffer.position(bufferInfo.offset)
-                            outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                            outputBuffer.get(data)
+                    try {
+                        if (bufferInfo.size > 0) {
+                            val outputBuffer = codec.getOutputBuffer(index)
+                            if (outputBuffer != null) {
+                                val data = ByteArray(bufferInfo.size)
+                                outputBuffer.position(bufferInfo.offset)
+                                outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                                outputBuffer.get(data)
 
-                            // skip codec config buffers
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                                onSampleEncoded(data)
+                                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                    totalFrames++
+                                    intervalFrames++
+                                    intervalBytes += data.size
+                                    lastSampleBytes = data.size
+                                    onSampleEncoded(data)
+                                }
                             }
                         }
+                    } finally {
+                        codec.releaseOutputBuffer(index, false)
                     }
-
-                    codec.releaseOutputBuffer(index, false)
                 }
+            }
+
+            val nowNs = System.nanoTime()
+            val elapsedNs = nowNs - statsStartedNs
+            if (elapsedNs >= 1_000_000_000L) {
+                val elapsedSeconds = elapsedNs / 1_000_000_000.0
+                onStats(
+                    HudEncoderStats(
+                        totalFrames = totalFrames,
+                        fps = intervalFrames / elapsedSeconds,
+                        bitrateBps = ((intervalBytes * 8.0) / elapsedSeconds).toLong(),
+                        lastSampleBytes = lastSampleBytes
+                    )
+                )
+                intervalFrames = 0
+                intervalBytes = 0
+                statsStartedNs = nowNs
             }
         }
     }

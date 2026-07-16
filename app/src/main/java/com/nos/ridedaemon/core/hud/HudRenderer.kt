@@ -6,11 +6,18 @@ import android.graphics.Paint
 import android.util.Log
 import android.view.Surface
 
-open class HudRenderer (
-    private val surface: Surface,
-    private val fps: Int = 30
-) {
+data class HudRendererStats(
+    val totalFrames: Long,
+    val fps: Double,
+    val missedDeadlines: Long
+)
 
+open class HudRenderer(
+    private val surface: Surface,
+    private val fps: Int = 30,
+    private val onStats: (HudRendererStats) -> Unit = {},
+    private val onRenderError: (Throwable) -> Unit = {}
+) {
     @Volatile
     private var running = false
     private var renderThread: Thread? = null
@@ -18,13 +25,12 @@ open class HudRenderer (
     fun start() {
         if (running) return
         running = true
-        renderThread = Thread(::renderLoop, "HudRenderer").apply {
-            start()
-        }
+        renderThread = Thread(::renderLoop, "HudRenderer").apply { start() }
     }
 
     fun stop() {
         running = false
+        renderThread?.interrupt()
         renderThread?.join()
         renderThread = null
     }
@@ -34,54 +40,82 @@ open class HudRenderer (
         frameIndex: Long,
         elapsedNs: Long
     ) {
-        // default behavior = your current test renderer
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 48f
         }
         canvas.drawColor(Color.DKGRAY)
-        val text = "HUD frame: $frameIndex"
-        canvas.drawText(text, 50f, 100f, textPaint)
+        canvas.drawText("HUD frame: $frameIndex", 50f, 100f, textPaint)
     }
 
     private fun renderLoop() {
-        val frameDurationNs = 1_000_000_000 / fps
-        var nextFrameTime = System.nanoTime()
+        val frameDurationNs = 1_000_000_000L / fps
+        val startTime = System.nanoTime()
+        var nextFrameTime = startTime
         var frameCount = 0L
-        val startTime = nextFrameTime
+        var intervalFrames = 0L
+        var missedDeadlines = 0L
+        var statsStartedNs = startTime
 
         while (running) {
-            val now = System.nanoTime()
+            var now = System.nanoTime()
             if (now < nextFrameTime) {
-                val sleepMs = (nextFrameTime - now) / 1_000_000L
-                if (sleepMs > 0) {
-                    try {
-                        Thread.sleep(sleepMs)
-                    } catch (_: InterruptedException){}
+                val remainingNs = nextFrameTime - now
+                try {
+                    Thread.sleep(
+                        remainingNs / 1_000_000L,
+                        (remainingNs % 1_000_000L).toInt()
+                    )
+                } catch (_: InterruptedException) {
+                    if (!running) break
                 }
+                now = System.nanoTime()
             }
-            nextFrameTime += frameDurationNs
+
+            val latenessNs = now - nextFrameTime
+            if (latenessNs >= frameDurationNs) {
+                val missed = latenessNs / frameDurationNs
+                missedDeadlines += missed
+                nextFrameTime += missed * frameDurationNs
+            }
 
             var canvas: Canvas? = null
             try {
                 canvas = surface.lockCanvas(null)
-
-                val elapsed = System.nanoTime() - startTime
-                onDrawFrame(canvas, frameCount, elapsed)
+                onDrawFrame(canvas, frameCount, System.nanoTime() - startTime)
                 frameCount++
+                intervalFrames++
             } catch (t: Throwable) {
-                // this could happen with an invalid surface which
-                // can happen if the encoder stops. TODO detect and exit
-                Log.e("HudRenderer", "Render error, stopping renderer", t)
-                break // or: running = false; break
+                if (running) {
+                    Log.e("HudRenderer", "Render error, stopping renderer", t)
+                    onRenderError(t)
+                }
+                break
             } finally {
                 if (canvas != null) {
                     try {
                         surface.unlockCanvasAndPost(canvas)
                     } catch (_: Throwable) {
-                        // surface may have nil'd, ignore
+                        // The encoder surface may already be gone during teardown.
                     }
                 }
+            }
+
+            nextFrameTime += frameDurationNs
+
+            val statsNowNs = System.nanoTime()
+            val statsElapsedNs = statsNowNs - statsStartedNs
+            if (statsElapsedNs >= 1_000_000_000L) {
+                val elapsedSeconds = statsElapsedNs / 1_000_000_000.0
+                onStats(
+                    HudRendererStats(
+                        totalFrames = frameCount,
+                        fps = intervalFrames / elapsedSeconds,
+                        missedDeadlines = missedDeadlines
+                    )
+                )
+                intervalFrames = 0
+                statsStartedNs = statsNowNs
             }
         }
     }

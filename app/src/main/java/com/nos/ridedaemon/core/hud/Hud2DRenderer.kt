@@ -386,8 +386,10 @@ class Hud2DRenderer(
     fps: Int,
     private val defaultWidth: Float,
     private val defaultHeight: Float,
-    private val sceneRenderer: Hud2DSceneRenderer
-) : HudRenderer(surface, fps) {
+    private val sceneRenderer: Hud2DSceneRenderer,
+    onStats: (HudRendererStats) -> Unit = {},
+    onRenderError: (Throwable) -> Unit = {}
+) : HudRenderer(surface, fps, onStats, onRenderError) {
     @Volatile
     private var state: RenderState = RenderState(
         HudScene(designWidth = defaultWidth, designHeight = defaultHeight),
