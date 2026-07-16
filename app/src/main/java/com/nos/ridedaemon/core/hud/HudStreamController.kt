@@ -215,6 +215,11 @@ class HudStreamController(
         diagnostics.log(HudLogLevel.INFO, "RENDER", "Diagnostic scene restored")
     }
 
+    fun setStandbyScene() {
+        setRendererScene(buildStandbyScene(), elementsArePreSorted = true)
+        diagnostics.log(HudLogLevel.INFO, "RENDER", "User standby scene restored")
+    }
+
     fun createDiagnosticsShareIntent(): Intent {
         val file = diagnostics.export(context)
         val uri = FileProvider.getUriForFile(
@@ -377,7 +382,7 @@ class HudStreamController(
                 }
             )
 
-            newRenderer.setScene(buildDiagnosticScene(), elementsArePreSorted = true)
+            newRenderer.setScene(buildStandbyScene(), elementsArePreSorted = true)
             encoder = newEncoder
             renderer = newRenderer
             newEncoder.start()
@@ -464,16 +469,22 @@ class HudStreamController(
 
         when (type) {
             3L -> {
+                // Media-control source emits a binary init packet before the JSON
+                // screen configuration. It is valid protocol traffic, not a JSON
+                // parsing failure, so only inspect JSON-looking payloads here.
+                val text = payload?.toString(Charsets.UTF_8)?.trim().orEmpty()
+                if (!text.startsWith("{")) return
+
                 try {
-                    val text = payload?.toString(Charsets.UTF_8).orEmpty()
-                    val area = JSONObject(text)
+                    val root = JSONObject(text)
+                    val area = root
                         .optJSONObject("viewAreaConfig")
                         ?.optJSONArray("viewAreas")
                         ?.optJSONObject(0)
                         ?.optJSONObject("safeArea")
-                    startEncoder(area)
+                    if (area != null) startEncoder(area)
                 } catch (e: Exception) {
-                    diagnostics.recordError("Unable to parse HUD setup event: ${e.message}")
+                    diagnostics.recordError("Unable to parse HUD setup JSON: ${e.message}")
                     refreshDiagnosticValues()
                 }
             }
@@ -558,6 +569,60 @@ class HudStreamController(
                 samples = 100,
                 color = Color.rgb(124, 255, 178),
                 strokeWidth = 2f
+            )
+        )
+    )
+
+    private fun buildStandbyScene(): HudScene = HudScene(
+        clearColor = Color.rgb(8, 12, 18),
+        designWidth = targetWidth.toFloat(),
+        designHeight = targetHeight.toFloat(),
+        scaleMode = HudScaleMode.FILL,
+        elements = listOf(
+            HudElement.Rect(0, 0f, 0f, 800f, 62f, Color.rgb(17, 25, 37)),
+            HudElement.Text(
+                1,
+                "CFMOTO DASH",
+                28f,
+                41f,
+                26f,
+                Color.WHITE,
+                HudFontStyle.BOLD
+            ),
+            HudElement.TextDynamic(
+                1,
+                "",
+                clockValue,
+                650f,
+                40f,
+                Color.rgb(124, 255, 178),
+                23f
+            ),
+            HudElement.Rect(0, 104f, 108f, 696f, 292f, Color.rgb(14, 21, 31), 18f),
+            HudElement.Text(
+                1,
+                "CONNECTED",
+                276f,
+                180f,
+                38f,
+                Color.rgb(124, 255, 178),
+                HudFontStyle.BOLD
+            ),
+            HudElement.Text(
+                1,
+                "Ready for navigation",
+                257f,
+                227f,
+                24f,
+                Color.WHITE
+            ),
+            HudElement.Text(
+                1,
+                "Ride safely",
+                337f,
+                357f,
+                19f,
+                Color.rgb(139, 158, 181)
             )
         )
     )

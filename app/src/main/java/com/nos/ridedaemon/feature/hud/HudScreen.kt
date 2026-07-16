@@ -2,16 +2,10 @@ package com.nos.ridedaemon.feature.hud
 
 import android.Manifest
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.text.format.DateFormat
 import android.util.Log
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,32 +42,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.toColorInt
-import com.nos.ridedaemon.R
-import com.nos.ridedaemon.core.hud.DoubleBufferedValue
 import com.nos.ridedaemon.core.hud.HudConnectionState
-import com.nos.ridedaemon.core.hud.HudElement
-import com.nos.ridedaemon.core.hud.HudScaleMode
-import com.nos.ridedaemon.core.hud.HudScene
 import com.nos.ridedaemon.core.hud.HudStreamController
 import com.nos.ridedaemon.core.qr.QrContent
+import com.nos.ridedaemon.core.runtime.HudRuntime
+import com.nos.ridedaemon.core.runtime.HudStreamService
 import com.nos.ridedaemon.feature.ap.WifiApController
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 
 @Composable
 fun rememberHudStreamController(): HudStreamController {
     val appContext = LocalContext.current.applicationContext
-    val controller = remember { HudStreamController(appContext) }
-
-    DisposableEffect(controller) {
-        onDispose { controller.stop() }
-    }
-
-    return controller
+    return remember(appContext) { HudRuntime.controller(appContext) }
 }
 
 @Composable
@@ -105,28 +88,24 @@ fun requiredWifiPermissions(): Array<String> = buildList {
     }
 }.toTypedArray()
 
-fun Context.getActivity(): ComponentActivity? = when (this) {
-    is ComponentActivity -> this
-    is ContextWrapper -> baseContext.getActivity()
-    else -> null
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HudScreen(
     hudQrValue: QrContent?,
     hudStreamController: HudStreamController = rememberHudStreamController(),
-    onShowQrScanner: () -> Unit = {}
+    onShowQrScanner: () -> Unit = {},
+    onShowDebug: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val permissions = remember { requiredWifiPermissions() }
     val diagnostics by hudStreamController.diagnostics.snapshot.collectAsState()
     val isStreaming = diagnostics.state == HudConnectionState.STREAMING
     val isBusy = diagnostics.state !in setOf(HudConnectionState.IDLE, HudConnectionState.ERROR)
+    var showDeveloperMenu by remember { mutableStateOf(false) }
 
     fun streamSessionStart() {
         try {
-            hudStreamController.start()
+            HudStreamService.start(ctx.applicationContext)
         } catch (e: Exception) {
             Log.e("HudStream", "start() failed", e)
             Toast.makeText(
@@ -139,7 +118,7 @@ fun HudScreen(
 
     fun streamSessionStop() {
         try {
-            hudStreamController.stop()
+            HudStreamService.stop(ctx.applicationContext)
         } catch (e: Exception) {
             Log.e("HudStream", "stop() failed", e)
         }
@@ -161,7 +140,7 @@ fun HudScreen(
 
     fun startWithPermissions() {
         val missing = permissions.filter {
-            ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(ctx, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) streamSessionStart()
         else streamPermissionLauncher.launch(missing.toTypedArray())
@@ -213,21 +192,11 @@ fun HudScreen(
         }
     }
 
-    var selectedScene by remember { mutableStateOf("Diagnostics") }
-    val timeBuffer = remember { DoubleBufferedValue("--:--:--") }
-    val timeFormatter = remember {
-        if (DateFormat.is24HourFormat(ctx)) {
-            DateTimeFormatter.ofPattern("HH:mm:ss")
-        } else {
-            DateTimeFormatter.ofPattern("hh:mm:ss a")
-        }
-    }
-
     LaunchedEffect(hudQrValue) {
         when (hudQrValue) {
             is QrContent.HudWifi -> {
                 val missing = permissions.filter {
-                    ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+                    ContextCompat.checkSelfPermission(ctx, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 }
                 if (missing.isNotEmpty()) {
                     pendingHudQr = hudQrValue
@@ -248,20 +217,25 @@ fun HudScreen(
         }
     }
 
-    LaunchedEffect(isStreaming) {
-        if (!isStreaming) return@LaunchedEffect
-        while (isActive) {
-            timeBuffer.publish(timeFormatter.format(LocalTime.now()))
-            delay(1_000)
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Moto HUD Dev") },
+                title = { Text("CFMOTO Dash") },
                 actions = {
                     TextButton(onClick = onShowQrScanner) { Text("Scan QR") }
+                    TextButton(onClick = { showDeveloperMenu = true }) { Text("⋮") }
+                    DropdownMenu(
+                        expanded = showDeveloperMenu,
+                        onDismissRequest = { showDeveloperMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Developer tools") },
+                            onClick = {
+                                showDeveloperMenu = false
+                                onShowDebug()
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -272,139 +246,59 @@ fun HudScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = "HUD AP: ${if (wifiController.isHudConnected) "ONLINE" else "OFFLINE"}",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = "State: ${diagnostics.state.name}",
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = ::startWithPermissions, enabled = !isBusy) { Text("Start") }
-                OutlinedButton(onClick = ::streamSessionStop, enabled = isBusy) { Text("Stop") }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = {
-                        try {
-                            hudStreamController.setDiagnosticScene()
-                            selectedScene = "Diagnostics"
-                        } catch (e: Exception) {
-                            Toast.makeText(ctx, e.message, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    enabled = isStreaming && selectedScene != "Diagnostics"
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Diagnostics scene")
-                }
-
-                Button(
-                    onClick = {
-                        try {
-                            hudStreamController.setRendererScene(buildTimeScene(timeBuffer))
-                            selectedScene = "Time"
-                        } catch (e: Exception) {
-                            Toast.makeText(ctx, e.message, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    enabled = isStreaming && selectedScene != "Time"
-                ) {
-                    Text("Time scene")
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    try {
-                        val sendIntent = hudStreamController.createDiagnosticsShareIntent()
-                        ctx.startActivity(Intent.createChooser(sendIntent, "Share diagnostics"))
-                    } catch (e: Exception) {
-                        Toast.makeText(ctx, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Text("Motorcycle display", style = MaterialTheme.typography.titleLarge)
+                    Text("HUD Wi-Fi: ${if (wifiController.isHudConnected) "Connected" else "Not connected"}")
+                    Text("Projection: ${userFacingState(diagnostics.state)}")
+                    diagnostics.lastError?.takeIf { diagnostics.state == HudConnectionState.ERROR }?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
                     }
                 }
-            ) {
-                Text("Share diagnostics log")
             }
 
-            DiagnosticsCard(diagnostics)
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticsCard(diagnostics: com.nos.ridedaemon.core.hud.HudDiagnosticsSnapshot) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Text("Stream diagnostics", style = MaterialTheme.typography.titleMedium)
-            Text("Video: 800×400 · H.264 · target 30 fps · 2.5 Mbps")
-            Text("Render: ${"%.1f".format(diagnostics.renderFps)} fps · ${diagnostics.renderedFrames} frames")
-            Text("Encoder: ${"%.1f".format(diagnostics.encoderFps)} fps · ${diagnostics.encodedFrames} frames")
-            Text("Measured bitrate: ${"%.2f".format(diagnostics.encodedBitrateBps / 1_000_000.0)} Mbps")
-            Text("Pushed: ${diagnostics.pushedFrames} · failures: ${diagnostics.pushFailures}")
-            Text("Missed render deadlines: ${diagnostics.missedRenderDeadlines}")
-            Text("Last HUD event: ${diagnostics.lastHudEvent}")
-            diagnostics.lastError?.let {
-                Text("Last error: $it", color = MaterialTheme.colorScheme.error)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = ::startWithPermissions, enabled = !isBusy) {
+                    Text(if (isStreaming) "Connected" else "Connect")
+                }
+                OutlinedButton(onClick = ::streamSessionStop, enabled = isBusy) {
+                    Text("Disconnect")
+                }
             }
 
-            if (diagnostics.recentLogs.isNotEmpty()) {
-                Text(
-                    "Recent events",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-                diagnostics.recentLogs.takeLast(5).forEach { entry ->
-                    Text(entry.asText(), style = MaterialTheme.typography.bodySmall)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Navigation", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (isStreaming) {
+                            "The motorcycle display is active. Streaming will continue when this app is in the background or the phone is locked."
+                        } else {
+                            "Connect to the motorcycle display to begin navigation projection."
+                        }
+                    )
                 }
             }
         }
     }
 }
 
-private fun buildTimeScene(timeBuffer: DoubleBufferedValue<String>): HudScene = HudScene(
-    clearColor = Color.LTGRAY,
-    designWidth = 800f,
-    designHeight = 400f,
-    scaleMode = HudScaleMode.FILL,
-    elements = listOf(
-        HudElement.AnimatedImage(
-            z = 0,
-            frameResIds = listOf(R.drawable.home_f0, R.drawable.home_f1),
-            frameDurationMs = 200,
-            left = 0f,
-            top = 0f,
-            width = 800f,
-            height = 400f
-        ),
-        HudElement.TextDynamic(
-            z = 1,
-            prefix = "",
-            value = timeBuffer,
-            x = 50f,
-            y = 80f,
-            color = "#FF7CFFB2".toColorInt(),
-            sizePx = 32f
-        ),
-        HudElement.SineWave(
-            z = 2,
-            x = 235f,
-            y = 370f,
-            width = 360f,
-            amplitude = 15f,
-            wavelength = 140f,
-            phaseSpeedRadPerSec = 3.0f,
-            samples = 160,
-            color = 0xFF7CFFB2.toInt(),
-            strokeWidth = 1f
-        )
-    )
-)
+private fun userFacingState(state: HudConnectionState): String = when (state) {
+    HudConnectionState.IDLE -> "Disconnected"
+    HudConnectionState.DISCOVERING -> "Finding display…"
+    HudConnectionState.HOST_RESOLVED,
+    HudConnectionState.STARTING_SESSION,
+    HudConnectionState.WAITING_FOR_VIEW_AREA,
+    HudConnectionState.STARTING_ENCODER -> "Connecting…"
+    HudConnectionState.STREAMING -> "Connected"
+    HudConnectionState.STOPPING -> "Disconnecting…"
+    HudConnectionState.ERROR -> "Connection failed"
+}

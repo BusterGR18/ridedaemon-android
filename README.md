@@ -46,7 +46,7 @@ unused stub screen there). See [Known rough edges](#known-rough-edges) below.
 | `core/hud/` | Everything HUD-specific: session/controller, `MediaCodec` encoder, and the 2D scene renderer used to draw content before it's encoded. |
 | `core/qr/` | QR parsing/analysis (`QrAnalyzer`) for the HUD's WiFi setup code. |
 | `feature/ap/` | WiFi AP connection flow: QR scan screen + `WifiApController`. |
-| `feature/hud/` | The main `HudScreen`: start/stop streaming, scene switching, status display. |
+| `feature/hud/` | User-facing connection screen plus a separate developer panel for diagnostics and test scenes. |
 | `feature/login/` | An unused stub, see below. |
 | `navigation/` | Compose navigation graph (`Hud` / `QrScan` / `Login` routes). |
 
@@ -78,12 +78,6 @@ before leaning on this as a template:
   before starting the stream, to give the HUD's app time to settle after
   the WiFi handoff. This works but isn't principled. Note: a retry/backoff on
   the actual mDNS resolution would be more robust than a flat sleep.
-- **The manifest declares a few permissions twice** (`ACCESS_WIFI_STATE`,
-  `ACCESS_FINE_LOCATION`, `CHANGE_WIFI_MULTICAST_STATE`,
-  `NEARBY_WIFI_DEVICES` each appear in two separate blocks). Harmless, but
-  worth consolidating.
-- **Sample `HudElement` scenes are left commented out** in `HudScreen.kt` as
-  quick reference/copy-paste material.
 - **Package name is `com.nos.ridedaemon`**, update `applicationId`/`namespace` if you
   want it consistent.
 - No tests.
@@ -133,9 +127,12 @@ protocol and renderer development easier before integrating a map engine.
   timestamp and the original protocol timestamp/type. Payloads are recorded as
   readable UTF-8 when possible and hex otherwise. Event names are intentionally
   not guessed until physical control tests establish the mapping.
-- The default TFT scene is an 800x400 diagnostics overlay. The original animated
-  time/sine-wave scene remains available from the Android UI.
-- The Android diagnostics card shows current counters and recent events.
+- New sessions start on a neutral user-facing standby scene. The diagnostics
+  overlay and original animated time/sine-wave scene are available only from
+  the **Developer tools** panel in the app-bar overflow menu.
+- The main screen contains only connection and navigation-facing status. The
+  developer panel contains the diagnostics card, recent events, log export, and
+  test-scene controls.
 - **Share diagnostics log** exports the in-memory session/event log through an
   Android `FileProvider` share sheet.
 
@@ -147,5 +144,10 @@ core/hud/HudStreamController.kt
 core/hud/HudEncoder.kt
 core/hud/HudRenderer.kt
 feature/hud/HudScreen.kt
+feature/hud/HudDebugScreen.kt
 res/xml/file_paths.xml
 ```
+
+## Background streaming
+
+The HUD session is process-wide and owned by `HudStreamService`, an Android foreground service. While streaming it holds a partial CPU wake lock and a high-performance Wi-Fi lock, so changing apps or locking the phone does not intentionally tear down the encoder or the three EasyConn TCP channels. Use the in-app **Stop** button or the notification action to end the stream.
